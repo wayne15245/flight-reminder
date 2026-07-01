@@ -1,0 +1,124 @@
+import { useState, useCallback, useEffect, useRef } from 'react';
+import { trpc } from '@/lib/trpc';
+import { Button } from '@/components/ui/button';
+import { RefreshCw, Cloud, CloudRain, Sun, CloudSnow, AlertCircle, AlertTriangle } from 'lucide-react';
+import { toast } from 'sonner';
+
+interface WeatherData {
+  temperature: string;
+  humidity: string;
+  weatherDescription: string;
+  weatherIcon: string;
+  windSpeed: string;
+  visibility: string;
+  lastUpdated: string;
+  hasLightningWarning?: boolean;
+  hasAmberRainWarning?: boolean;
+  hasRedRainWarning?: boolean;
+  hasBlackRainWarning?: boolean; // 新增
+}
+
+function getWeatherIcon(icon: string, size: number) {
+  const style = { width: size, height: size };
+  switch (icon) {
+    case 'sunny': return <Sun style={style} className="text-yellow-400 flex-shrink-0" />;
+    case 'cloudy':
+    case 'overcast': return <Cloud style={style} className="text-gray-400 flex-shrink-0" />;
+    case 'rainy': return <CloudRain style={style} className="text-blue-400 flex-shrink-0" />;
+    case 'thunderstorm': return <CloudRain style={style} className="text-purple-500 flex-shrink-0" />;
+    case 'foggy': return <Cloud style={style} className="text-gray-300 flex-shrink-0" />;
+    case 'snowy': return <CloudSnow style={style} className="text-blue-200 flex-shrink-0" />;
+    default: return <AlertCircle style={style} className="text-gray-400 flex-shrink-0" />;
+  }
+}
+
+export default function HKOWeatherPanel() {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [panelSize, setPanelSize] = useState({ width: 300, height: 90 });
+  const [weather, setWeather] = useState<WeatherData | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const notificationShownRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        setPanelSize({ width, height });
+      }
+    });
+    ro.observe(containerRef.current);
+    return () => ro.disconnect();
+  }, []);
+
+  const weatherQuery = trpc.hko.getWeather.useQuery({} as any, { enabled: false, retry: 1 });
+  const atisQuery = trpc.atis.getAtis.useQuery({} as any, { enabled: false, retry: 1 });
+
+  const handleSync = useCallback(async () => {
+    setIsSyncing(true);
+    try {
+      const [weatherResult, atisResult] = await Promise.all([weatherQuery.refetch(), atisQuery.refetch()]);
+      if (weatherResult.data?.success) {
+        let windSpeed = '-', visibility = '-';
+        if (atisResult.data?.success) {
+          if (atisResult.data.arrival?.windSpeed) windSpeed = atisResult.data.arrival.windSpeed;
+          if (atisResult.data.arrival?.visibility) visibility = atisResult.data.arrival.visibility;
+        }
+    
+        setWeather({
+          temperature: weatherResult.data.temperature || '-',
+          humidity: weatherResult.data.humidity || '-',
+          weatherDescription: weatherResult.data.weatherDescription || 'N/A',
+          weatherIcon: weatherResult.data.weatherIcon || 'unknown',
+          windSpeed,
+          visibility,
+          lastUpdated: new Date().toLocaleTimeString('zh-HK'),
+          hasLightningWarning: weatherResult.data.hasLightningWarning || false,
+          hasAmberRainWarning: weatherResult.data.hasAmberRainWarning || false,
+          hasRedRainWarning: weatherResult.data.hasRedRainWarning || false,
+          hasBlackRainWarning: weatherResult.data.hasBlackRainWarning || false, // 整合黑雨
+        });
+        toast.success('天氣資料已更新');
+      } else {
+        toast.error('無法獲取天氣資料');
+      }
+    } catch (error) {
+      toast.error('天氣同步失敗');
+    } finally {
+      setIsSyncing(false);
+    }
+  }, []);
+
+  useEffect(() => { handleSync(); }, []);
+
+  const { width: w, height: h } = panelSize;
+  const scale = Math.min(Math.max(0.5, w / 300), Math.max(0.5, h / 90));
+  const iconSize = Math.max(14, Math.min(28, 20 * scale));
+  const descSize = Math.max(9, Math.min(13, 11 * scale));
+  const btnSize = Math.max(10, Math.min(14, 12 * scale));
+
+  if (!weather) return <div ref={containerRef} className="w-full h-full flex items-center justify-center"><RefreshCw className="w-4 h-4 animate-spin" /></div>;
+
+  return (
+    <div ref={containerRef} className="w-full h-full flex flex-col overflow-hidden select-none" style={{ padding: 6 * scale }}>
+      <div className="flex-1 flex items-center gap-2 overflow-hidden">
+        <div>{getWeatherIcon(weather.weatherIcon, iconSize)}</div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1 mb-1 flex-wrap">
+            <span className="font-semibold text-foreground" style={{ fontSize: descSize }}>天氣</span>
+            <span className="text-muted-foreground truncate" style={{ fontSize: descSize }}>{weather.weatherDescription}</span>
+            {weather.hasLightningWarning && <span className="text-yellow-500 font-bold" style={{ fontSize: descSize }}>⚡</span>}
+            {weather.hasAmberRainWarning && <img src="https://d2xsxph8kpxj0f.cloudfront.net/310519663459083794/CyYyqqVSDAhCp7heJTR56j/yellow-rain-icon-TqpeSabiMu46gx4F5WWJKo.webp" alt="Amber rain" style={{ width: descSize + 2, height: descSize + 2 }} />}
+            {weather.hasRedRainWarning && <img src="https://d2xsxph8kpxj0f.cloudfront.net/310519663459083794/CyYyqqVSDAhCp7heJTR56j/yellow-rain-icon-TqpeSabiMu46gx4F5WWJKo.webp" alt="Red rain" style={{ width: descSize + 2, height: descSize + 2, filter: 'hue-rotate(270deg) saturate(2)' }} />}
+            {weather.hasBlackRainWarning && <img src="https://d2xsxph8kpxj0f.cloudfront.net/310519663459083794/CyYyqqVSDAhCp7heJTR56j/yellow-rain-icon-TqpeSabiMu46gx4F5WWJKo.webp" alt="Black rain" style={{ width: descSize + 2, height: descSize + 2, filter: 'grayscale(1) brightness(0.3)' }} />}
+          </div>
+        </div>
+      </div>
+      <div className="border-t pt-1 mt-1 flex justify-between items-center text-xs" style={{ fontSize: btnSize }}>
+        <span>更新: {weather.lastUpdated}</span>
+        <button onClick={handleSync} disabled={isSyncing} className="text-cyan-400">更新</button>
+      </div>
+    </div>
+  );
+}
